@@ -26,6 +26,7 @@ def _aware(dt: datetime) -> datetime:
 
 def check_conflicts(
     db: Session,
+    tenant_id: int,
     master_id: int,
     starts_at: datetime,
     ends_at: datetime,
@@ -41,6 +42,7 @@ def check_conflicts(
         AppointmentStatus.IN_PROGRESS,
     ]
     q = db.query(Appointment).filter(
+        Appointment.tenant_id == tenant_id,
         Appointment.status.in_(active),
         Appointment.starts_at < ends_at,
         Appointment.ends_at > starts_at,
@@ -48,20 +50,20 @@ def check_conflicts(
     if exclude_id:
         q = q.filter(Appointment.id != exclude_id)
 
-    master_conflict = q.filter(Appointment.master_id == master_id).first()
-    if master_conflict:
+    if q.filter(Appointment.master_id == master_id).first():
         raise HTTPException(status_code=409, detail="Мастер уже занят в это время")
-
-    if room_id:
-        room_conflict = q.filter(Appointment.room_id == room_id).first()
-        if room_conflict:
-            raise HTTPException(status_code=409, detail="Кабинет уже занят в это время")
+    if room_id and q.filter(Appointment.room_id == room_id).first():
+        raise HTTPException(status_code=409, detail="Кабинет уже занят в это время")
 
 
-def build_items(db: Session, service_ids: list[int]) -> tuple[list[dict], Decimal, int]:
+def build_items(db: Session, service_ids: list[int], tenant_id: int) -> tuple[list[dict], Decimal, int]:
     if not service_ids:
         raise HTTPException(status_code=400, detail="Нужна хотя бы одна услуга")
-    services = db.query(Service).filter(Service.id.in_(service_ids), Service.is_active.is_(True)).all()
+    services = (
+        db.query(Service)
+        .filter(Service.id.in_(service_ids), Service.is_active.is_(True), Service.tenant_id == tenant_id)
+        .all()
+    )
     if len(services) != len(set(service_ids)):
         raise HTTPException(status_code=400, detail="Услуга не найдена или неактивна")
     by_id = {s.id: s for s in services}
@@ -113,21 +115,42 @@ def serialize_appointment(a: Appointment) -> dict:
     }
 
 
-def create_appointment(db: Session, data: AppointmentCreate) -> Appointment:
-    client = db.get(Client, data.client_id)
+def get_appointment(db: Session, appointment_id: int, tenant_id: int) -> Appointment:
+    appt = (
+        db.query(Appointment)
+        .options(
+            joinedload(Appointment.client),
+            joinedload(Appointment.master).joinedload(StaffProfile.user),
+            joinedload(Appointment.items).joinedload(AppointmentItem.service),
+        )
+        .filter(Appointment.id == appointment_id, Appointment.tenant_id == tenant_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Запись не найдена")
+    return appt
+
+
+def create_appointment(db: Session, data: AppointmentCreate, tenant_id: int) -> Appointment:
+    client = db.query(Client).filter(Client.id == data.client_id, Client.tenant_id == tenant_id).first()
     if not client:
         raise HTTPException(status_code=404, detail="Клиент не найден")
-    master = db.get(StaffProfile, data.master_id)
+    master = (
+        db.query(StaffProfile)
+        .filter(StaffProfile.id == data.master_id, StaffProfile.tenant_id == tenant_id)
+        .first()
+    )
     if not master or not master.is_bookable:
         raise HTTPException(status_code=404, detail="Мастер не найден")
 
-    items_data, total, duration = build_items(db, data.service_ids)
+    items_data, total, duration = build_items(db, data.service_ids, tenant_id)
     starts = _aware(data.starts_at)
     ends = starts + timedelta(minutes=duration)
-    check_conflicts(db, data.master_id, starts, ends, data.room_id)
+    check_conflicts(db, tenant_id, data.master_id, starts, ends, data.room_id)
 
     discount = data.discount_amount or Decimal("0")
     appt = Appointment(
+        tenant_id=tenant_id,
         branch_id=data.branch_id or 1,
         client_id=data.client_id,
         master_id=data.master_id,
@@ -144,41 +167,24 @@ def create_appointment(db: Session, data: AppointmentCreate) -> Appointment:
     for item in items_data:
         db.add(AppointmentItem(appointment_id=appt.id, **item))
     db.commit()
-    return get_appointment(db, appt.id)
+    return get_appointment(db, appt.id, tenant_id)
 
 
-def get_appointment(db: Session, appointment_id: int) -> Appointment:
-    appt = (
-        db.query(Appointment)
-        .options(
-            joinedload(Appointment.client),
-            joinedload(Appointment.master).joinedload(StaffProfile.user),
-            joinedload(Appointment.items).joinedload(AppointmentItem.service),
-        )
-        .filter(Appointment.id == appointment_id)
-        .first()
-    )
-    if not appt:
-        raise HTTPException(status_code=404, detail="Запись не найдена")
-    return appt
-
-
-def update_appointment(db: Session, appointment_id: int, data: AppointmentUpdate) -> Appointment:
-    appt = get_appointment(db, appointment_id)
+def update_appointment(db: Session, appointment_id: int, data: AppointmentUpdate, tenant_id: int) -> Appointment:
+    appt = get_appointment(db, appointment_id, tenant_id)
     payload = data.model_dump(exclude_unset=True)
     service_ids = payload.pop("service_ids", None)
 
     if service_ids is not None:
-        items_data, total, duration = build_items(db, service_ids)
+        items_data, total, duration = build_items(db, service_ids, tenant_id)
         for old in list(appt.items):
             db.delete(old)
         db.flush()
         for item in items_data:
             db.add(AppointmentItem(appointment_id=appt.id, **item))
         starts = _aware(payload.get("starts_at", appt.starts_at))
-        ends = starts + timedelta(minutes=duration)
         appt.starts_at = starts
-        appt.ends_at = ends
+        appt.ends_at = starts + timedelta(minutes=duration)
         discount = payload.get("discount_amount", appt.discount_amount)
         appt.total_amount = max(total - (discount or Decimal("0")), Decimal("0"))
     elif "starts_at" in payload:
@@ -199,20 +205,13 @@ def update_appointment(db: Session, appointment_id: int, data: AppointmentUpdate
     if data.status == AppointmentStatus.CANCELLED and not data.cancel_reason:
         appt.cancel_reason = appt.cancel_reason or "Отменено"
 
-    check_conflicts(
-        db,
-        appt.master_id,
-        appt.starts_at,
-        appt.ends_at,
-        appt.room_id,
-        exclude_id=appt.id,
-    )
+    check_conflicts(db, tenant_id, appt.master_id, appt.starts_at, appt.ends_at, appt.room_id, appt.id)
 
     if data.status == AppointmentStatus.COMPLETED:
         auto_consume_stock(db, appt)
 
     db.commit()
-    return get_appointment(db, appt.id)
+    return get_appointment(db, appt.id, tenant_id)
 
 
 def auto_consume_stock(db: Session, appt: Appointment) -> None:
@@ -220,12 +219,13 @@ def auto_consume_stock(db: Session, appt: Appointment) -> None:
         consumables = db.query(ServiceConsumable).filter(ServiceConsumable.service_id == item.service_id).all()
         for c in consumables:
             product = db.get(Product, c.product_id)
-            if not product:
+            if not product or product.tenant_id != appt.tenant_id:
                 continue
             qty = c.qty * item.quantity
             product.stock_qty = (product.stock_qty or Decimal("0")) - qty
             db.add(
                 StockMovement(
+                    tenant_id=appt.tenant_id,
                     product_id=product.id,
                     movement_type=StockMovementType.AUTO,
                     qty=qty,
@@ -237,16 +237,21 @@ def auto_consume_stock(db: Session, appt: Appointment) -> None:
 
 def list_appointments(
     db: Session,
+    tenant_id: int,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     master_id: int | None = None,
     client_id: int | None = None,
     status: AppointmentStatus | None = None,
 ) -> list[Appointment]:
-    q = db.query(Appointment).options(
-        joinedload(Appointment.client),
-        joinedload(Appointment.master).joinedload(StaffProfile.user),
-        joinedload(Appointment.items).joinedload(AppointmentItem.service),
+    q = (
+        db.query(Appointment)
+        .options(
+            joinedload(Appointment.client),
+            joinedload(Appointment.master).joinedload(StaffProfile.user),
+            joinedload(Appointment.items).joinedload(AppointmentItem.service),
+        )
+        .filter(Appointment.tenant_id == tenant_id)
     )
     if date_from:
         q = q.filter(Appointment.starts_at >= _aware(date_from))

@@ -23,7 +23,9 @@ from app.core.rbac import (
     AppointmentStatus,
     PaymentMethod,
     PaymentStatus,
+    PlanCode,
     StockMovementType,
+    SubscriptionStatus,
     UserRole,
 )
 
@@ -35,10 +37,109 @@ class TimestampMixin:
     )
 
 
+# ── SaaS layer ──────────────────────────────────────────────────────────────
+
+class Plan(Base, TimestampMixin):
+    __tablename__ = "plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[PlanCode] = mapped_column(Enum(PlanCode, name="plan_code"), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    price_monthly: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"))
+    max_masters: Mapped[int | None] = mapped_column(Integer)
+    max_branches: Mapped[int | None] = mapped_column(Integer)
+    max_clients: Mapped[int | None] = mapped_column(Integer)
+    sms_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    api_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    subscriptions: Mapped[list["Subscription"]] = relationship(back_populates="plan")
+
+
+class Tenant(Base, TimestampMixin):
+    __tablename__ = "tenants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    logo_url: Mapped[str | None] = mapped_column(String(255))
+    primary_color: Mapped[str] = mapped_column(String(16), default="#C45C76")
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Almaty")
+    currency: Mapped[str] = mapped_column(String(8), default="KZT")
+    currency_symbol: Mapped[str] = mapped_column(String(8), default="₸")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    subscriptions: Mapped[list["Subscription"]] = relationship(back_populates="tenant")
+    branches: Mapped[list["Branch"]] = relationship(back_populates="tenant")
+    users: Mapped[list["User"]] = relationship(back_populates="tenant")
+    settings: Mapped[Optional["SalonSettings"]] = relationship(back_populates="tenant", uselist=False)
+
+
+class Subscription(Base, TimestampMixin):
+    __tablename__ = "subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plans.id"), nullable=False)
+    status: Mapped[SubscriptionStatus] = mapped_column(
+        Enum(SubscriptionStatus, name="subscription_status"),
+        default=SubscriptionStatus.TRIALING,
+    )
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    external_customer_id: Mapped[str | None] = mapped_column(String(120))
+    external_subscription_id: Mapped[str | None] = mapped_column(String(120))
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="subscriptions")
+    plan: Mapped["Plan"] = relationship(back_populates="subscriptions")
+
+
+class Invitation(Base, TimestampMixin):
+    __tablename__ = "invitations"
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_invitation_tenant_email"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="user_role"), nullable=False)
+    token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    entity_type: Mapped[str | None] = mapped_column(String(80))
+    entity_id: Mapped[int | None] = mapped_column(Integer)
+    meta: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ── CRM (tenant-scoped) ─────────────────────────────────────────────────────
+
 class Branch(Base, TimestampMixin):
     __tablename__ = "branches"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     address: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(32))
@@ -48,6 +149,7 @@ class Branch(Base, TimestampMixin):
     work_end: Mapped[time] = mapped_column(Time, default=time(21, 0))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    tenant: Mapped["Tenant"] = relationship(back_populates="branches")
     users: Mapped[list["User"]] = relationship(back_populates="branch")
     rooms: Mapped[list["Room"]] = relationship(back_populates="branch")
     appointments: Mapped[list["Appointment"]] = relationship(back_populates="branch")
@@ -55,9 +157,11 @@ class Branch(Base, TimestampMixin):
 
 class User(Base, TimestampMixin):
     __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     phone: Mapped[str | None] = mapped_column(String(32), index=True)
     full_name: Mapped[str] = mapped_column(String(160), nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -65,6 +169,7 @@ class User(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"))
 
+    tenant: Mapped[Optional["Tenant"]] = relationship(back_populates="users")
     branch: Mapped[Optional["Branch"]] = relationship(back_populates="users")
     staff_profile: Mapped[Optional["StaffProfile"]] = relationship(back_populates="user", uselist=False)
 
@@ -73,6 +178,7 @@ class StaffProfile(Base, TimestampMixin):
     __tablename__ = "staff_profiles"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False)
     specialization: Mapped[str | None] = mapped_column(String(160))
     bio: Mapped[str | None] = mapped_column(Text)
@@ -92,7 +198,7 @@ class StaffSchedule(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     staff_id: Mapped[int] = mapped_column(ForeignKey("staff_profiles.id"), nullable=False)
-    weekday: Mapped[int] = mapped_column(Integer, nullable=False)  # 0=Mon .. 6=Sun
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
     end_time: Mapped[time] = mapped_column(Time, nullable=False)
     is_day_off: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -114,13 +220,15 @@ class Room(Base, TimestampMixin):
 
 class Client(Base, TimestampMixin):
     __tablename__ = "clients"
+    __table_args__ = (UniqueConstraint("tenant_id", "phone", name="uq_client_tenant_phone"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     full_name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
-    phone: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    phone: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     email: Mapped[str | None] = mapped_column(String(255))
     birth_date: Mapped[date | None] = mapped_column(Date)
-    tags: Mapped[str | None] = mapped_column(String(255))  # comma-separated
+    tags: Mapped[str | None] = mapped_column(String(255))
     notes: Mapped[str | None] = mapped_column(Text)
     allergies: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -131,9 +239,11 @@ class Client(Base, TimestampMixin):
 
 class ServiceCategory(Base, TimestampMixin):
     __tablename__ = "service_categories"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_category_tenant_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -144,6 +254,7 @@ class Service(Base, TimestampMixin):
     __tablename__ = "services"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     category_id: Mapped[int] = mapped_column(ForeignKey("service_categories.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
@@ -174,6 +285,7 @@ class Appointment(Base, TimestampMixin):
     __tablename__ = "appointments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), nullable=False)
     master_id: Mapped[int] = mapped_column(ForeignKey("staff_profiles.id"), nullable=False)
@@ -219,6 +331,7 @@ class Payment(Base, TimestampMixin):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     appointment_id: Mapped[int | None] = mapped_column(ForeignKey("appointments.id"))
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -236,10 +349,12 @@ class Payment(Base, TimestampMixin):
 
 class Product(Base, TimestampMixin):
     __tablename__ = "products"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku", name="uq_product_tenant_sku"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
-    sku: Mapped[str | None] = mapped_column(String(64), unique=True)
+    sku: Mapped[str | None] = mapped_column(String(64))
     unit: Mapped[str] = mapped_column(String(32), default="шт")
     price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"))
     cost_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"))
@@ -267,6 +382,7 @@ class StockMovement(Base, TimestampMixin):
     __tablename__ = "stock_movements"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False)
     movement_type: Mapped[StockMovementType] = mapped_column(
         Enum(StockMovementType, name="stock_movement_type")
@@ -281,9 +397,11 @@ class StockMovement(Base, TimestampMixin):
 
 class PromoCode(Base, TimestampMixin):
     __tablename__ = "promo_codes"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_promo_tenant_code"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
     discount_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -295,6 +413,7 @@ class SalonSettings(Base, TimestampMixin):
     __tablename__ = "salon_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), unique=True, nullable=False)
     salon_name: Mapped[str] = mapped_column(String(120), default="Angel Beauty")
     logo_url: Mapped[str | None] = mapped_column(String(255))
     primary_color: Mapped[str] = mapped_column(String(16), default="#C45C76")
@@ -307,5 +426,7 @@ class SalonSettings(Base, TimestampMixin):
     telegram_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     notification_template: Mapped[str] = mapped_column(
         Text,
-        default="Здравствуйте, {client_name}! Напоминаем о записи в Angel Beauty на {datetime}.",
+        default="Здравствуйте, {client_name}! Напоминаем о записи на {datetime}.",
     )
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="settings")

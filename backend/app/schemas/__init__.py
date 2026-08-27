@@ -8,7 +8,9 @@ from app.core.rbac import (
     AppointmentStatus,
     PaymentMethod,
     PaymentStatus,
+    PlanCode,
     StockMovementType,
+    SubscriptionStatus,
     UserRole,
 )
 
@@ -20,7 +22,15 @@ class ORMModel(BaseModel):
 # Auth
 class TokenOut(BaseModel):
     access_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
+    tenant_id: int | None = None
+    tenant_slug: str | None = None
+    role: UserRole | None = None
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
 
 
 class UserOut(ORMModel):
@@ -30,12 +40,86 @@ class UserOut(ORMModel):
     full_name: str
     role: UserRole
     is_active: bool
+    tenant_id: Optional[int] = None
+    tenant_slug: Optional[str] = None
     branch_id: Optional[int] = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    tenant_slug: Optional[str] = None
+
+
+class SignupRequest(BaseModel):
+    salon_name: str = Field(min_length=2, max_length=160)
+    slug: str = Field(min_length=3, max_length=80)
+    owner_email: EmailStr
+    owner_password: str = Field(min_length=6)
+    owner_name: str = Field(min_length=2, max_length=160)
+    city: Optional[str] = None
+
+
+class SignupResponse(BaseModel):
+    tenant_id: int
+    tenant_slug: str
+    salon_name: str
+    access_token: str
+    refresh_token: str
+
+
+class PlanOut(ORMModel):
+    id: int
+    code: PlanCode
+    name: str
+    price_monthly: Decimal
+    max_masters: Optional[int] = None
+    max_branches: Optional[int] = None
+    max_clients: Optional[int] = None
+    sms_enabled: bool
+    api_enabled: bool
+
+
+class SubscriptionOut(ORMModel):
+    id: int
+    status: SubscriptionStatus
+    trial_ends_at: Optional[datetime] = None
+    plan: PlanOut
+
+
+class BillingUsageOut(BaseModel):
+    masters: int
+    branches: int
+    clients: int
+    plan: PlanOut
+
+
+class UpgradePlanRequest(BaseModel):
+    plan_code: PlanCode
+
+
+class TenantOut(ORMModel):
+    id: int
+    name: str
+    slug: str
+    is_active: bool
+    is_suspended: bool
+    primary_color: str
+    currency_symbol: str
+
+
+class PlatformTenantOut(TenantOut):
+    plan_name: str | None = None
+    subscription_status: SubscriptionStatus | None = None
+    mrr: Decimal = Decimal("0")
+    users_count: int = 0
+
+
+class PlatformStatsOut(BaseModel):
+    tenants_total: int
+    tenants_active: int
+    mrr: Decimal
+    currency_symbol: str = "₸"
 
 
 # Clients

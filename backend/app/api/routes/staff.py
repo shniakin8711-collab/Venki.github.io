@@ -5,8 +5,10 @@ from app.core.database import get_db
 from app.core.deps import require_permission
 from app.core.rbac import UserRole
 from app.core.security import hash_password
+from app.core.tenant import TenantContext, get_current_tenant
 from app.models import StaffProfile, StaffSchedule, StaffService, User
 from app.schemas import StaffCreate, StaffOut
+from app.services.billing import check_limit
 
 router = APIRouter(prefix="/staff", tags=["staff"])
 
@@ -27,10 +29,15 @@ def _to_out(staff: StaffProfile) -> StaffOut:
 
 
 @router.get("", response_model=list[StaffOut])
-def list_staff(db: Session = Depends(get_db), _: User = Depends(require_permission("staff"))):
+def list_staff(
+    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
+    _: User = Depends(require_permission("staff")),
+):
     rows = (
         db.query(StaffProfile)
         .options(joinedload(StaffProfile.user), joinedload(StaffProfile.services))
+        .filter(StaffProfile.tenant_id == ctx.tenant.id)
         .all()
     )
     return [_to_out(s) for s in rows]
@@ -40,21 +47,29 @@ def list_staff(db: Session = Depends(get_db), _: User = Depends(require_permissi
 def create_staff(
     data: StaffCreate,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("staff")),
 ):
-    if db.query(User).filter(User.email == data.email).first():
+    check_limit(db, ctx.tenant.id, "masters")
+    if (
+        db.query(User)
+        .filter(User.tenant_id == ctx.tenant.id, User.email == data.email)
+        .first()
+    ):
         raise HTTPException(status_code=400, detail="Email уже занят")
     user = User(
+        tenant_id=ctx.tenant.id,
         email=data.email,
         phone=data.phone,
         full_name=data.full_name,
         hashed_password=hash_password(data.password),
         role=UserRole.MASTER,
-        branch_id=data.branch_id or 1,
+        branch_id=data.branch_id,
     )
     db.add(user)
     db.flush()
     staff = StaffProfile(
+        tenant_id=ctx.tenant.id,
         user_id=user.id,
         specialization=data.specialization,
         commission_percent=data.commission_percent,
@@ -77,11 +92,16 @@ def create_staff(
 
 
 @router.get("/{staff_id}", response_model=StaffOut)
-def get_staff(staff_id: int, db: Session = Depends(get_db), _: User = Depends(require_permission("staff"))):
+def get_staff(
+    staff_id: int,
+    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
+    _: User = Depends(require_permission("staff")),
+):
     staff = (
         db.query(StaffProfile)
         .options(joinedload(StaffProfile.user), joinedload(StaffProfile.services))
-        .filter(StaffProfile.id == staff_id)
+        .filter(StaffProfile.id == staff_id, StaffProfile.tenant_id == ctx.tenant.id)
         .first()
     )
     if not staff:

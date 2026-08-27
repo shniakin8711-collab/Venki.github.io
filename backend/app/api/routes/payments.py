@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import require_permission
 from app.core.rbac import PaymentStatus
+from app.core.tenant import TenantContext, get_current_tenant
 from app.models import Appointment, Client, Payment, User
 from app.schemas import PaymentCreate, PaymentOut
 
@@ -15,9 +16,10 @@ def list_payments(
     client_id: int | None = None,
     appointment_id: int | None = None,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("payments")),
 ):
-    q = db.query(Payment)
+    q = db.query(Payment).filter(Payment.tenant_id == ctx.tenant.id)
     if client_id:
         q = q.filter(Payment.client_id == client_id)
     if appointment_id:
@@ -29,13 +31,22 @@ def list_payments(
 def create_payment(
     data: PaymentCreate,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     user: User = Depends(require_permission("payments")),
 ):
-    if not db.get(Client, data.client_id):
+    client = db.query(Client).filter(Client.id == data.client_id, Client.tenant_id == ctx.tenant.id).first()
+    if not client:
         raise HTTPException(status_code=404, detail="Клиент не найден")
-    if data.appointment_id and not db.get(Appointment, data.appointment_id):
-        raise HTTPException(status_code=404, detail="Запись не найдена")
+    if data.appointment_id:
+        appt = (
+            db.query(Appointment)
+            .filter(Appointment.id == data.appointment_id, Appointment.tenant_id == ctx.tenant.id)
+            .first()
+        )
+        if not appt:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
     payment = Payment(
+        tenant_id=ctx.tenant.id,
         appointment_id=data.appointment_id,
         client_id=data.client_id,
         amount=data.amount,
@@ -54,9 +65,14 @@ def create_payment(
 def refund_payment(
     payment_id: int,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("payments")),
 ):
-    payment = db.get(Payment, payment_id)
+    payment = (
+        db.query(Payment)
+        .filter(Payment.id == payment_id, Payment.tenant_id == ctx.tenant.id)
+        .first()
+    )
     if not payment:
         raise HTTPException(status_code=404, detail="Платёж не найден")
     payment.status = PaymentStatus.REFUNDED

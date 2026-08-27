@@ -1,24 +1,26 @@
 from datetime import date, timedelta
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import require_permission
+from app.core.tenant import TenantContext, get_current_tenant
 from app.models import User
-from app.schemas import DashboardOut, ReportSummary
+from app.schemas import ReportSummary
 from app.services import reports as report_svc
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-@router.get("/dashboard", response_model=DashboardOut)
-def dashboard(db: Session = Depends(get_db), _: User = Depends(require_permission("reports"))):
-    # receptionists may not have reports — allow appointments viewers via owner/admin path
-    return report_svc.dashboard(db)
+@router.get("/dashboard", response_model=ReportSummary)
+def dashboard_alias():
+    from fastapi import HTTPException
+
+    raise HTTPException(status_code=301, detail="Use /dashboard")
 
 
 @router.get("/summary", response_model=ReportSummary)
@@ -26,12 +28,13 @@ def summary(
     period_from: date | None = None,
     period_to: date | None = None,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("reports")),
 ):
     today = date.today()
     period_to = period_to or today
     period_from = period_from or (period_to - timedelta(days=30))
-    return report_svc.report_summary(db, period_from, period_to)
+    return report_svc.report_summary(db, ctx.tenant.id, period_from, period_to)
 
 
 @router.get("/export.xlsx")
@@ -39,12 +42,13 @@ def export_xlsx(
     period_from: date | None = None,
     period_to: date | None = None,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("reports")),
 ):
     today = date.today()
     period_to = period_to or today
     period_from = period_from or (period_to - timedelta(days=30))
-    data = report_svc.report_summary(db, period_from, period_to)
+    data = report_svc.report_summary(db, ctx.tenant.id, period_from, period_to)
     wb = Workbook()
     ws = wb.active
     ws.title = "Сводка"
@@ -52,13 +56,6 @@ def export_xlsx(
     ws.append(["Выручка, ₸", float(data.revenue)])
     ws.append(["Записей", data.appointments_total])
     ws.append(["Завершено", data.completed])
-    ws.append(["Отменено", data.cancelled])
-    ws.append(["No-show", data.no_show])
-    ws.append(["Средний чек, ₸", float(data.avg_check)])
-    ws2 = wb.create_sheet("По мастерам")
-    ws2.append(["Мастер", "Сумма ₸", "Кол-во"])
-    for row in data.by_master:
-        ws2.append([row.name, float(row.amount), row.count])
     buf = BytesIO()
     wb.save(buf)
     buf.seek(0)

@@ -1,53 +1,55 @@
-# Angel Beauty — SaaS CRM для салонов красоты
+# Angel Beauty — SaaS CRM
 
-Multi-tenant CRM-платформа для салонов красоты (Казахстан). Валюта: **тенге (₸ / KZT)**.
+Multi-tenant CRM для салонов красоты (Kazakhstan). Валюта: **₸ (KZT)**.
 
-> **Roadmap:** переход с single-tenant MVP на **SaaS** (несколько салонов, тарифы, изоляция данных).  
-> Полное ТЗ для fullstack-разработки: **[PROMPT_SAAS.md](./PROMPT_SAAS.md)**
+## Архитектура
 
-## Стек
+- **Multi-tenancy:** shared DB + `tenant_id` на всех CRM-таблицах
+- **SaaS:** Tenant, Plan, Subscription, Billing limits, Platform Admin
+- **ER:** см. [docs/ARCHITECTURE_SAAS.md](./docs/ARCHITECTURE_SAAS.md)
 
-- **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL, JWT RBAC, APScheduler
-- **Frontend:** React + TypeScript + Vite
-- **Infra:** Docker Compose, GitHub Actions (Pages deploy)
-
-## Быстрый старт (Docker)
+## Запуск
 
 ```bash
+docker compose down -v   # сброс БД при обновлении схемы
 docker compose up --build
 ```
 
 - UI: http://localhost:5173
-- API / docs: http://localhost:8000/docs
-- Health: http://localhost:8000/health
+- API: http://localhost:8000/docs
 
-## GitHub Pages (demo UI)
+## Демо-аккаунты
 
-- Repo: https://github.com/shniakin8711-collab/Venki.github.io
-- Demo: https://shniakin8711-collab.github.io/Venki.github.io/
+| Роль | Email | Пароль | Slug |
+|------|-------|--------|------|
+| Platform Admin | platform@angelbeauty.kz | platform123 | — |
+| Owner (Pro) | owner@angelbeauty.kz | owner123 | angel-beauty-almaty |
+| Owner (Free) | demo@demo.kz | demo123 | demo-studio-astana |
 
-> Pages показывает только фронтенд. Для полной работы CRM нужен отдельный backend (Railway/Render/VPS).
+## API
 
-## Демо-логины (MVP)
+- Base: `/api/v1`
+- Tenant header: `X-Tenant-Slug` (auto из JWT для обычных пользователей)
+- Signup: `POST /api/v1/signup`
+- Billing: `GET /api/v1/billing/usage`, `POST /api/v1/billing/upgrade`
 
-| Роль | Email | Пароль |
-|------|-------|--------|
-| Owner | owner@angelbeauty.kz | owner123 |
-| Admin | admin@angelbeauty.kz | admin123 |
-| Reception | reception@angelbeauty.kz | reception123 |
-| Master | master1@angelbeauty.kz | master123 |
+## Тарифы
 
-## SaaS (план)
+| Plan | Мастера | Филиалы | Клиенты | ₸/мес |
+|------|---------|---------|---------|-------|
+| Free | 2 | 1 | 100 | 0 |
+| Pro | 10 | 3 | ∞ | 9 990 |
+| Business | ∞ | ∞ | ∞ | 24 990 |
 
-- `Tenant` — каждый салон изолирован (`tenant_id`)
-- Тарифы: Free / Pro / Business (₸)
-- Signup + onboarding wizard
-- Super Admin panel
-- Billing (Stripe / Kaspi Pay)
+## Тесты
 
-## Env
+```bash
+cd backend && pytest tests/ -q
+```
 
-- `DATABASE_URL` — PostgreSQL
-- `SECRET_KEY` — JWT
-- `CORS_ORIGINS` — frontend origin
-- `VITE_API_URL` — URL API для SPA
+## Frontend routes
+
+- `/signup` — регистрация салона
+- `/login` — вход
+- `/t/{slug}/` — CRM tenant app
+- `/platform` — super admin

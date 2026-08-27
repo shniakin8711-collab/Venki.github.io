@@ -1,4 +1,4 @@
-"""Seed demo salon Angel Beauty (idempotent)."""
+"""Seed SaaS demo: platform admin + 2 tenants."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from app.core.rbac import (
     AppointmentStatus,
     PaymentMethod,
     PaymentStatus,
+    PlanCode,
+    SubscriptionStatus,
     UserRole,
 )
 from app.core.security import hash_password
@@ -22,157 +24,69 @@ from app.models import (
     Branch,
     Client,
     Payment,
+    Plan,
     Product,
-    Room,
     SalonSettings,
     Service,
     ServiceCategory,
-    ServiceConsumable,
     StaffProfile,
     StaffSchedule,
     StaffService,
+    Subscription,
+    Tenant,
     User,
 )
+from app.services.billing import seed_plans
 
-FIRST = [
-    "Айгерим", "Алина", "Дарья", "Елена", "Жанна", "Камила", "Мария", "Назерке",
-    "Ольга", "Сауле", "Татьяна", "Улболсын", "Фатима", "Халида", "Шынар",
-    "Асель", "Ботагоз", "Гульнара", "Диана", "Зарина", "Индира", "Лейла",
-    "Меруерт", "Нургуль", "Перизат",
-]
-LAST = [
-    "Ахметова", "Бекова", "Васильева", "Дуйсенова", "Ермекова", "Жумабаева",
-    "Иванова", "Каримова", "Ли", "Мухамедова", "Нурланова", "Оспанова",
-    "Петрова", "Рахимова", "Смагулова", "Токтарова", "Утешева", "Фёдорова",
-]
+FIRST = ["Айгерим", "Алина", "Дарья", "Мария", "Сауле", "Асель", "Лейла"]
+LAST = ["Ахметова", "Иванова", "Каримова", "Петрова", "Смагулова"]
 
 
-def seed(db: Session) -> None:
-    if db.query(SalonSettings).first():
-        print("Seed skipped: data already present")
-        return
-
-    branch = Branch(
-        name="Angel Beauty — Алматы",
-        address="пр. Абая 150, Алматы",
-        phone="+77001234567",
-        timezone="Asia/Almaty",
-        currency="KZT",
-        work_start=time(9, 0),
-        work_end=time(21, 0),
-    )
-    db.add(branch)
-    db.flush()
-
-    db.add(
-        SalonSettings(
-            salon_name="Angel Beauty",
-            primary_color="#C45C76",
-            currency="KZT",
-            currency_symbol="₸",
-            timezone="Asia/Almaty",
-        )
-    )
-
-    owner = User(
-        email="owner@angelbeauty.kz",
-        phone="+77001110001",
-        full_name="Айгуль Нурланова",
-        hashed_password=hash_password("owner123"),
-        role=UserRole.OWNER,
-        branch_id=branch.id,
-    )
-    admin = User(
-        email="admin@angelbeauty.kz",
-        phone="+77001110002",
-        full_name="Администратор Салона",
-        hashed_password=hash_password("admin123"),
-        role=UserRole.ADMIN,
-        branch_id=branch.id,
-    )
-    receptionist = User(
-        email="reception@angelbeauty.kz",
-        phone="+77001110003",
-        full_name="Ресепшн Ангел",
-        hashed_password=hash_password("reception123"),
-        role=UserRole.RECEPTIONIST,
-        branch_id=branch.id,
-    )
-    db.add_all([owner, admin, receptionist])
-    db.flush()
-
-    rooms = [Room(branch_id=branch.id, name=n) for n in ("Кабинет 1", "Кабинет 2", "Маникюр-зона", "Косметология")]
-    db.add_all(rooms)
-    db.flush()
-
-    categories_data = [
-        ("Стрижки", 1),
-        ("Окрашивание", 2),
-        ("Маникюр / Педикюр", 3),
-        ("Косметология", 4),
-        ("Укладки и уход", 5),
-    ]
-    categories: list[ServiceCategory] = []
-    for name, order in categories_data:
-        cat = ServiceCategory(name=name, sort_order=order)
+def _seed_tenant_crm(
+    db: Session,
+    tenant: Tenant,
+    branch: Branch,
+    owner: User,
+    *,
+    master_count: int,
+    client_count: int,
+    service_count: int,
+) -> None:
+    categories = []
+    for i, name in enumerate(["Стрижки", "Маникюр", "Косметология", "Укладки"]):
+        cat = ServiceCategory(tenant_id=tenant.id, name=name, sort_order=i + 1)
         db.add(cat)
         categories.append(cat)
     db.flush()
 
-    services_spec = [
-        (0, "Женская стрижка", 60, 8000, 1500),
-        (0, "Мужская стрижка", 40, 5000, 800),
-        (0, "Стрижка чёлки", 20, 2500, 300),
-        (0, "Детская стрижка", 30, 4000, 500),
-        (1, "Окрашивание в один тон", 120, 18000, 6000),
-        (1, "Мелирование", 150, 22000, 7000),
-        (1, "Балаяж", 180, 35000, 10000),
-        (1, "Тонирование", 90, 12000, 4000),
-        (1, "Окрашивание корней", 90, 14000, 4500),
-        (2, "Маникюр классический", 60, 6000, 1200),
-        (2, "Маникюр с покрытием", 90, 9000, 2000),
-        (2, "Педикюр", 90, 10000, 2200),
-        (2, "Снятие покрытия", 20, 2000, 200),
-        (2, "Наращивание ногтей", 150, 18000, 5000),
-        (3, "Чистка лица", 75, 15000, 3500),
-        (3, "Уход за лицом", 60, 12000, 3000),
-        (3, "Массаж лица", 45, 8000, 1000),
-        (3, "Пилинги", 50, 16000, 4000),
-        (4, "Укладка", 45, 7000, 1000),
-        (4, "Вечерняя причёска", 90, 15000, 2000),
-        (4, "Кератиновый уход", 150, 40000, 12000),
-        (4, "Восстанавливающая маска", 40, 6000, 1500),
-        (4, "Пакет: стрижка + укладка", 100, 14000, 2500),
+    services = []
+    specs = [
+        ("Женская стрижка", 0, 60, 8000),
+        ("Мужская стрижка", 0, 40, 5000),
+        ("Маникюр", 1, 60, 6000),
+        ("Педикюр", 1, 90, 10000),
+        ("Чистка лица", 2, 75, 15000),
+        ("Укладка", 3, 45, 7000),
     ]
-    services: list[Service] = []
-    for cat_idx, name, dur, price, cost in services_spec:
+    for name, cat_i, dur, price in specs[:service_count]:
         s = Service(
-            category_id=categories[cat_idx].id,
+            tenant_id=tenant.id,
+            category_id=categories[cat_i].id,
             name=name,
             duration_minutes=dur,
             price=Decimal(price),
-            cost_price=Decimal(cost),
-            is_package="Пакет" in name,
+            cost_price=Decimal(price) // 4,
         )
         db.add(s)
         services.append(s)
     db.flush()
 
-    masters_data = [
-        ("master1@angelbeauty.kz", "Айжан Серикова", "Стилист-колорист", "#C45C76", [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 19, 20]),
-        ("master2@angelbeauty.kz", "Дана Касымова", "Парикмахер", "#5B8C5A", [0, 1, 2, 3, 18, 19, 21, 22]),
-        ("master3@angelbeauty.kz", "Мадина Омарова", "Nail-мастер", "#D4A373", [9, 10, 11, 12, 13]),
-        ("master4@angelbeauty.kz", "Еркежан Алиева", "Nail-мастер", "#E07A5F", [9, 10, 11, 12]),
-        ("master5@angelbeauty.kz", "Сабина Ким", "Косметолог", "#7B6B8A", [14, 15, 16, 17]),
-        ("master6@angelbeauty.kz", "Аружан Бекова", "Стилист", "#3D5A80", [0, 1, 4, 5, 18, 19, 20, 22]),
-    ]
     staff_list: list[StaffProfile] = []
-    staff_service_map: dict[int, list[int]] = {}
-    for i, (email, name, spec, color, svc_idx) in enumerate(masters_data):
+    for i in range(master_count):
         u = User(
-            email=email,
-            phone=f"+770022200{i+10}",
-            full_name=name,
+            tenant_id=tenant.id,
+            email=f"master{i+1}@{tenant.slug.replace('-', '')}.kz",
+            full_name=f"Мастер {i+1} {tenant.name[:10]}",
             hashed_password=hash_password("master123"),
             role=UserRole.MASTER,
             branch_id=branch.id,
@@ -180,115 +94,62 @@ def seed(db: Session) -> None:
         db.add(u)
         db.flush()
         st = StaffProfile(
+            tenant_id=tenant.id,
             user_id=u.id,
-            specialization=spec,
-            commission_percent=Decimal("40.00"),
-            color=color,
+            specialization="Стилист",
+            color=["#C45C76", "#5B8C5A", "#D4A373"][i % 3],
         )
         db.add(st)
         db.flush()
-        for weekday in range(7):
-            db.add(
-                StaffSchedule(
-                    staff_id=st.id,
-                    weekday=weekday,
-                    start_time=time(10, 0) if weekday < 6 else time(11, 0),
-                    end_time=time(20, 0) if weekday < 6 else time(18, 0),
-                    is_day_off=(weekday == 0 and i % 2 == 0),
-                )
-            )
-        linked: list[int] = []
-        for idx in svc_idx:
-            db.add(StaffService(staff_id=st.id, service_id=services[idx].id))
-            linked.append(services[idx].id)
-        staff_service_map[st.id] = linked
+        for weekday in range(6):
+            db.add(StaffSchedule(staff_id=st.id, weekday=weekday, start_time=time(10, 0), end_time=time(20, 0)))
+        for s in services[: min(3, len(services))]:
+            db.add(StaffService(staff_id=st.id, service_id=s.id))
         staff_list.append(st)
     db.flush()
 
-    products = [
-        Product(name="Краска для волос 60мл", sku="DYE-60", unit="шт", price=Decimal("4500"), cost_price=Decimal("2800"), stock_qty=Decimal("40"), min_stock=Decimal("10"), branch_id=branch.id),
-        Product(name="Окислитель 1000мл", sku="OX-1L", unit="шт", price=Decimal("3500"), cost_price=Decimal("2000"), stock_qty=Decimal("25"), min_stock=Decimal("5"), branch_id=branch.id),
-        Product(name="Гель-лак", sku="GEL-01", unit="шт", price=Decimal("2500"), cost_price=Decimal("1200"), stock_qty=Decimal("60"), min_stock=Decimal("15"), branch_id=branch.id),
-        Product(name="Шампунь проф.", sku="SH-PRO", unit="шт", price=Decimal("8000"), cost_price=Decimal("4500"), stock_qty=Decimal("18"), min_stock=Decimal("5"), branch_id=branch.id),
-        Product(name="Маска для волос", sku="MSK-01", unit="шт", price=Decimal("7000"), cost_price=Decimal("3800"), stock_qty=Decimal("12"), min_stock=Decimal("4"), branch_id=branch.id),
-        Product(name="Салфетки пачка", sku="NAP-01", unit="уп", price=Decimal("800"), cost_price=Decimal("400"), stock_qty=Decimal("30"), min_stock=Decimal("8"), branch_id=branch.id),
-    ]
-    db.add_all(products)
-    db.flush()
-    db.add(ServiceConsumable(service_id=services[4].id, product_id=products[0].id, qty=Decimal("1")))
-    db.add(ServiceConsumable(service_id=services[4].id, product_id=products[1].id, qty=Decimal("0.1")))
-    db.add(ServiceConsumable(service_id=services[10].id, product_id=products[2].id, qty=Decimal("0.2")))
-
-    clients: list[Client] = []
-    used_phones: set[str] = set()
-    for i in range(50):
-        phone = f"+7701{1000000 + i}"
-        while phone in used_phones:
-            phone = f"+7701{random.randint(1000000, 9999999)}"
-        used_phones.add(phone)
-        tags = random.choice([None, "VIP", "постоянный", "новый", "акция", "VIP,постоянный"])
+    clients = []
+    for i in range(client_count):
         c = Client(
+            tenant_id=tenant.id,
             full_name=f"{random.choice(FIRST)} {random.choice(LAST)}",
-            phone=phone,
-            email=f"client{i+1}@mail.kz" if i % 3 == 0 else None,
-            birth_date=date(1985 + (i % 20), (i % 12) + 1, (i % 27) + 1),
-            tags=tags,
-            notes="Предпочитает вечерние слоты" if i % 5 == 0 else None,
-            allergies="Чувствительность к аммиаку" if i % 11 == 0 else None,
+            phone=f"+7705{tenant.id:02d}{i:06d}",
             branch_id=branch.id,
         )
         db.add(c)
         clients.append(c)
     db.flush()
 
-    rng = random.Random(42)
-    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    statuses_cycle = [
-        AppointmentStatus.COMPLETED,
-        AppointmentStatus.CONFIRMED,
-        AppointmentStatus.NEW,
-        AppointmentStatus.ARRIVED,
-        AppointmentStatus.CANCELLED,
-        AppointmentStatus.NO_SHOW,
-        AppointmentStatus.IN_PROGRESS,
-    ]
+    product = Product(
+        tenant_id=tenant.id,
+        name="Гель-лак",
+        sku=f"GEL-{tenant.id}",
+        price=Decimal("2500"),
+        stock_qty=Decimal("20"),
+        min_stock=Decimal("5"),
+        branch_id=branch.id,
+    )
+    db.add(product)
+    db.flush()
 
-    for day_offset in range(-3, 14):
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    rng = random.Random(tenant.id)
+    for day_offset in range(0, 14):
         day = today + timedelta(days=day_offset)
-        for _ in range(rng.randint(4, 9)):
+        for _ in range(rng.randint(2, 5)):
             master = rng.choice(staff_list)
             client = rng.choice(clients)
-            svc_links = staff_service_map.get(master.id, [])
-            if not svc_links:
-                continue
-            service = db.get(Service, rng.choice(svc_links))
-            if not service:
-                continue
-            hour = rng.randint(10, 18)
-            minute = rng.choice([0, 30])
-            starts = day.replace(hour=hour, minute=minute)
-            ends = starts + timedelta(minutes=service.duration_minutes)
-            # skip obvious overlaps loosely
-            status = (
-                AppointmentStatus.COMPLETED
-                if day_offset < 0
-                else rng.choice(statuses_cycle[:4] if day_offset == 0 else statuses_cycle[:3])
-            )
-            if day_offset < -1 and rng.random() < 0.1:
-                status = AppointmentStatus.NO_SHOW
-            if day_offset < 0 and rng.random() < 0.08:
-                status = AppointmentStatus.CANCELLED
+            service = rng.choice(services)
+            starts = day.replace(hour=rng.randint(10, 17), minute=0)
             appt = Appointment(
+                tenant_id=tenant.id,
                 branch_id=branch.id,
                 client_id=client.id,
                 master_id=master.id,
-                room_id=rng.choice(rooms).id,
                 starts_at=starts,
-                ends_at=ends,
-                status=status,
+                ends_at=starts + timedelta(minutes=service.duration_minutes),
+                status=AppointmentStatus.CONFIRMED if day_offset > 0 else AppointmentStatus.NEW,
                 total_amount=service.price,
-                discount_amount=Decimal("0"),
-                cancel_reason="Клиент отменил" if status == AppointmentStatus.CANCELLED else None,
             )
             db.add(appt)
             db.flush()
@@ -298,23 +159,87 @@ def seed(db: Session) -> None:
                     service_id=service.id,
                     price=service.price,
                     duration_minutes=service.duration_minutes,
-                    quantity=1,
                 )
             )
-            if status == AppointmentStatus.COMPLETED:
+            if day_offset < 0:
                 db.add(
                     Payment(
+                        tenant_id=tenant.id,
                         appointment_id=appt.id,
                         client_id=client.id,
                         amount=service.price,
-                        method=rng.choice(list(PaymentMethod)),
+                        method=PaymentMethod.CARD,
                         status=PaymentStatus.PAID,
-                        cashier_id=admin.id,
+                        cashier_id=owner.id,
                     )
                 )
 
+
+def seed(db: Session) -> None:
+    if db.query(Tenant).first():
+        print("Seed skipped")
+        return
+
+    seed_plans(db)
+    free = db.query(Plan).filter(Plan.code == PlanCode.FREE).first()
+    pro = db.query(Plan).filter(Plan.code == PlanCode.PRO).first()
+    now = datetime.now(timezone.utc)
+
+    # Platform admin
+    db.add(
+        User(
+            tenant_id=None,
+            email="platform@angelbeauty.kz",
+            full_name="Platform Admin",
+            hashed_password=hash_password("platform123"),
+            role=UserRole.PLATFORM_SUPER_ADMIN,
+        )
+    )
+
+    # Tenant 1 — Angel Beauty Pro
+    t1 = Tenant(name="Angel Beauty", slug="angel-beauty-almaty")
+    db.add(t1)
+    db.flush()
+    db.add(Subscription(tenant_id=t1.id, plan_id=pro.id, status=SubscriptionStatus.ACTIVE, current_period_start=now))
+    b1 = Branch(tenant_id=t1.id, name="Angel Beauty — Алматы", address="пр. Абая 150")
+    db.add(b1)
+    db.flush()
+    owner1 = User(
+        tenant_id=t1.id,
+        email="owner@angelbeauty.kz",
+        full_name="Айгуль Нурланова",
+        hashed_password=hash_password("owner123"),
+        role=UserRole.OWNER,
+        branch_id=b1.id,
+    )
+    db.add(owner1)
+    db.add(SalonSettings(tenant_id=t1.id, salon_name="Angel Beauty"))
+    db.flush()
+    _seed_tenant_crm(db, t1, b1, owner1, master_count=6, client_count=50, service_count=6)
+
+    # Tenant 2 — Demo Studio Free
+    t2 = Tenant(name="Demo Studio", slug="demo-studio-astana")
+    db.add(t2)
+    db.flush()
+    db.add(Subscription(tenant_id=t2.id, plan_id=free.id, status=SubscriptionStatus.ACTIVE, current_period_start=now))
+    b2 = Branch(tenant_id=t2.id, name="Demo Studio — Астана")
+    db.add(b2)
+    db.flush()
+    owner2 = User(
+        tenant_id=t2.id,
+        email="demo@demo.kz",
+        full_name="Demo Owner",
+        hashed_password=hash_password("demo123"),
+        role=UserRole.OWNER,
+        branch_id=b2.id,
+    )
+    db.add(owner2)
+    db.add(SalonSettings(tenant_id=t2.id, salon_name="Demo Studio"))
+    db.flush()
+    _seed_tenant_crm(db, t2, b2, owner2, master_count=2, client_count=15, service_count=4)
+
     db.commit()
-    print("Seed OK: Angel Beauty demo data loaded (KZT)")
+    print("SaaS seed OK: platform + 2 tenants")
 
 
 def main() -> None:

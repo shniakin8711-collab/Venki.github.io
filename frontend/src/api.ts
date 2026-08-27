@@ -1,22 +1,33 @@
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_PREFIX = "/api/v1";
 
 export type User = {
   id: number;
   email: string;
   full_name: string;
   role: string;
-  phone?: string;
+  tenant_id?: number;
+  tenant_slug?: string;
 };
+
+function tenantSlug(): string | null {
+  const fromStorage = localStorage.getItem("tenant_slug");
+  if (fromStorage) return fromStorage;
+  const m = window.location.pathname.match(/^\/t\/([^/]+)/);
+  return m ? m[1] : null;
+}
 
 function authHeaders(): HeadersInit {
   const token = localStorage.getItem("token");
-  return token
-    ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
-    : { "Content-Type": "application/json" };
+  const slug = tenantSlug();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (slug) headers["X-Tenant-Slug"] = slug;
+  return headers;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${API_URL}${API_PREFIX}${path}`, {
     ...options,
     headers: { ...authHeaders(), ...(options.headers || {}) },
   });
@@ -29,49 +40,62 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail));
+    const detail = err.detail;
+    if (typeof detail === "object" && detail?.message) throw new Error(detail.message);
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
   if (res.status === 204) return undefined as T;
   return res.json();
 }
 
 export const api = {
-  login: async (email: string, password: string) => {
-    const data = await request<{ access_token: string }>("/api/auth/login-json", {
+  signup: (body: Record<string, string>) =>
+    request<{ tenant_slug: string; access_token: string; refresh_token: string }>("/signup", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+      body: JSON.stringify(body),
+    }),
+  login: async (email: string, password: string, tenant_slug?: string) => {
+    const data = await request<{ access_token: string; refresh_token: string; tenant_slug?: string }>(
+      "/auth/login-json",
+      { method: "POST", body: JSON.stringify({ email, password, tenant_slug }) }
+    );
     localStorage.setItem("token", data.access_token);
+    if (data.tenant_slug) localStorage.setItem("tenant_slug", data.tenant_slug);
     return data;
   },
-  me: () => request<User>("/api/auth/me"),
-  dashboard: () => request<any>("/api/dashboard"),
+  me: () => request<User>("/auth/me"),
+  dashboard: () => request<any>("/dashboard"),
+  billingUsage: () => request<any>("/billing/usage"),
+  billingPlans: () => request<any[]>("/billing/plans"),
+  upgradePlan: (plan_code: string) =>
+    request("/billing/upgrade", { method: "POST", body: JSON.stringify({ plan_code }) }),
+  platformStats: () => request<any>("/platform/stats"),
+  platformTenants: () => request<any[]>("/platform/tenants"),
   clients: (q = "", page = 1) =>
-    request<{ items: any[]; total: number }>(`/api/clients?q=${encodeURIComponent(q)}&page=${page}`),
-  createClient: (body: any) => request("/api/clients", { method: "POST", body: JSON.stringify(body) }),
-  services: () => request<any[]>("/api/services"),
-  categories: () => request<any[]>("/api/services/categories"),
-  staff: () => request<any[]>("/api/staff"),
+    request<{ items: any[]; total: number }>(`/clients?q=${encodeURIComponent(q)}&page=${page}`),
+  createClient: (body: any) => request("/clients", { method: "POST", body: JSON.stringify(body) }),
+  services: () => request<any[]>("/services"),
+  categories: () => request<any[]>("/services/categories"),
+  staff: () => request<any[]>("/staff"),
   appointments: (params: Record<string, string>) => {
     const qs = new URLSearchParams(params).toString();
-    return request<any[]>(`/api/appointments?${qs}`);
+    return request<any[]>(`/appointments?${qs}`);
   },
   createAppointment: (body: any) =>
-    request("/api/appointments", { method: "POST", body: JSON.stringify(body) }),
+    request("/appointments", { method: "POST", body: JSON.stringify(body) }),
   updateAppointment: (id: number, body: any) =>
-    request(`/api/appointments/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  payments: () => request<any[]>("/api/payments"),
-  createPayment: (body: any) => request("/api/payments", { method: "POST", body: JSON.stringify(body) }),
-  products: () => request<any[]>("/api/inventory/products"),
-  stockMove: (body: any) => request("/api/inventory/movements", { method: "POST", body: JSON.stringify(body) }),
+    request(`/appointments/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  payments: () => request<any[]>("/payments"),
+  createPayment: (body: any) => request("/payments", { method: "POST", body: JSON.stringify(body) }),
+  products: () => request<any[]>("/inventory/products"),
+  stockMove: (body: any) => request("/inventory/movements", { method: "POST", body: JSON.stringify(body) }),
   report: (from: string, to: string) =>
-    request<any>(`/api/reports/summary?period_from=${from}&period_to=${to}`),
-  settings: () => request<any>("/api/settings"),
+    request<any>(`/reports/summary?period_from=${from}&period_to=${to}`),
+  settings: () => request<any>("/settings"),
 };
 
 export function formatMoney(amount: number | string) {
-  const n = Number(amount || 0);
-  return `${n.toLocaleString("ru-KZ")} ₸`;
+  return `${Number(amount || 0).toLocaleString("ru-KZ")} ₸`;
 }
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -83,3 +107,8 @@ export const STATUS_LABELS: Record<string, string> = {
   cancelled: "Отменена",
   no_show: "No-show",
 };
+
+export function tenantPath(path = "") {
+  const slug = tenantSlug();
+  return slug ? `/t/${slug}${path}` : path || "/";
+}

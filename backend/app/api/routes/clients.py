@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import require_permission
 from app.core.rbac import AppointmentStatus, PaymentStatus
+from app.core.tenant import TenantContext, get_current_tenant
 from app.models import Appointment, Client, Payment, User
 from app.schemas import ClientCreate, ClientOut, ClientUpdate, Paginated
+from app.services.billing import check_limit
 
 router = APIRouter(prefix="/clients", tags=["clients"])
 
@@ -38,9 +40,10 @@ def list_clients(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("clients")),
 ):
-    query = db.query(Client)
+    query = db.query(Client).filter(Client.tenant_id == ctx.tenant.id)
     if q:
         like = f"%{q}%"
         query = query.filter((Client.full_name.ilike(like)) | (Client.phone.ilike(like)))
@@ -55,11 +58,19 @@ def list_clients(
 def create_client(
     data: ClientCreate,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("clients")),
 ):
-    if db.query(Client).filter(Client.phone == data.phone).first():
+    check_limit(db, ctx.tenant.id, "clients")
+    if (
+        db.query(Client)
+        .filter(Client.tenant_id == ctx.tenant.id, Client.phone == data.phone)
+        .first()
+    ):
         raise HTTPException(status_code=400, detail="Клиент с таким телефоном уже есть")
-    client = Client(**data.model_dump())
+    payload = data.model_dump()
+    payload["tenant_id"] = ctx.tenant.id
+    client = Client(**payload)
     db.add(client)
     db.commit()
     db.refresh(client)
@@ -70,9 +81,10 @@ def create_client(
 def get_client(
     client_id: int,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("clients")),
 ):
-    client = db.get(Client, client_id)
+    client = db.query(Client).filter(Client.id == client_id, Client.tenant_id == ctx.tenant.id).first()
     if not client:
         raise HTTPException(status_code=404, detail="Клиент не найден")
     return _enrich(db, client)
@@ -83,14 +95,19 @@ def update_client(
     client_id: int,
     data: ClientUpdate,
     db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(get_current_tenant),
     _: User = Depends(require_permission("clients")),
 ):
-    client = db.get(Client, client_id)
+    client = db.query(Client).filter(Client.id == client_id, Client.tenant_id == ctx.tenant.id).first()
     if not client:
         raise HTTPException(status_code=404, detail="Клиент не найден")
     payload = data.model_dump(exclude_unset=True)
     if "phone" in payload:
-        exists = db.query(Client).filter(Client.phone == payload["phone"], Client.id != client_id).first()
+        exists = (
+            db.query(Client)
+            .filter(Client.tenant_id == ctx.tenant.id, Client.phone == payload["phone"], Client.id != client_id)
+            .first()
+        )
         if exists:
             raise HTTPException(status_code=400, detail="Клиент с таким телефоном уже есть")
     for k, v in payload.items():

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.router import api_router
+from app.api.router import api_router, legacy_router
 from app.core.config import get_settings
 from app.services.reminders import start_scheduler
 
@@ -10,7 +10,7 @@ settings = get_settings()
 app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
-    description="CRM для салона красоты Angel Beauty (валюта: ₸)",
+    description="SaaS CRM для салонов красоты Angel Beauty (валюта: ₸)",
 )
 
 app.add_middleware(
@@ -22,6 +22,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+app.include_router(legacy_router)
 
 
 @app.on_event("startup")
