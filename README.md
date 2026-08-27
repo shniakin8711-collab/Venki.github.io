@@ -1,14 +1,15 @@
-# Angel Beauty CRM
+# Angel Beauty — SaaS CRM для салонов красоты
 
-Веб-CRM для салона красоты **Angel Beauty** (Алматы). Валюта: **тенге (₸ / KZT)**.
+Multi-tenant CRM-платформа для салонов красоты (Казахстан). Валюта: **тенге (₸ / KZT)**.
+
+> **Roadmap:** переход с single-tenant MVP на **SaaS** (несколько салонов, тарифы, изоляция данных).  
+> Полное ТЗ для fullstack-разработки: **[PROMPT_SAAS.md](./PROMPT_SAAS.md)**
 
 ## Стек
 
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL, JWT RBAC, APScheduler
 - **Frontend:** React + TypeScript + Vite
-- **Infra:** Docker Compose
-
-**Почему React SPA:** расписание — центральный сценарий с drag-and-drop переносом записей; SPA даёт удобный календарь без тяжёлых full-page reload.
+- **Infra:** Docker Compose, GitHub Actions (Pages deploy)
 
 ## Быстрый старт (Docker)
 
@@ -16,13 +17,18 @@
 docker compose up --build
 ```
 
-- UI: http://localhost:5173  
-- API / docs: http://localhost:8000/docs  
-- Health: http://localhost:8000/health  
+- UI: http://localhost:5173
+- API / docs: http://localhost:8000/docs
+- Health: http://localhost:8000/health
 
-При старте API: `alembic upgrade head` → seed демо-данных.
+## GitHub Pages (demo UI)
 
-## Демо-логины
+- Repo: https://github.com/shniakin8711-collab/Venki.github.io
+- Demo: https://shniakin8711-collab.github.io/Venki.github.io/
+
+> Pages показывает только фронтенд. Для полной работы CRM нужен отдельный backend (Railway/Render/VPS).
+
+## Демо-логины (MVP)
 
 | Роль | Email | Пароль |
 |------|-------|--------|
@@ -31,55 +37,17 @@ docker compose up --build
 | Reception | reception@angelbeauty.kz | reception123 |
 | Master | master1@angelbeauty.kz | master123 |
 
-## Локальный запуск без Docker (кратко)
+## SaaS (план)
 
-1. Поднимите PostgreSQL и задайте `DATABASE_URL` в `backend/.env` (см. `.env.example`).
-2. Backend:
-
-```bash
-cd backend
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-alembic upgrade head
-python -m app.seed
-uvicorn app.main:app --reload --port 8000
-```
-
-3. Frontend:
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-## Модули MVP
-
-- Клиенты (поиск, теги, LTV, запрет дублей телефона)
-- Услуги / категории / пакеты
-- Мастера, расписание, комиссии
-- Записи + конфликт-контроль + статусы + DnD перенос
-- Касса (нал/карта/перевод/смешанная, возвраты)
-- Склад + автосписание расходников
-- Отчёты (выручка, средний чек, Excel)
-- Настройки салона, напоминания (заглушка провайдера)
-
-## Архитектура API
-
-`routers → services → models` · RBAC: owner / admin / receptionist / master
-
-## Сущности (ER)
-
-`Branch` → `User`, `Room`, `Appointment`  
-`User` → `StaffProfile` → `StaffSchedule`, `StaffService`  
-`Client` → `Appointment` → `AppointmentItem` → `Service` → `ServiceCategory`  
-`Appointment` → `Payment`  
-`Product` → `StockMovement`, `ServiceConsumable`
+- `Tenant` — каждый салон изолирован (`tenant_id`)
+- Тарифы: Free / Pro / Business (₸)
+- Signup + onboarding wizard
+- Super Admin panel
+- Billing (Stripe / Kaspi Pay)
 
 ## Env
 
 - `DATABASE_URL` — PostgreSQL
 - `SECRET_KEY` — JWT
-- `CORS_ORIGINS` — фронтенд origin
-- `VITE_API_URL` — URL API для фронта
+- `CORS_ORIGINS` — frontend origin
+- `VITE_API_URL` — URL API для SPA
